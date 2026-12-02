@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { link, lstat, mkdir, open, readFile, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
@@ -8,6 +9,7 @@ import { hashObject } from "../domain/hash.mjs";
 import { YAO_AYI_PERSONA_CONTRACT } from "../domain/persona.mjs";
 import { scanSensitiveText } from "../domain/policy.mjs";
 import { requirePublicUrl } from "../domain/public-url.mjs";
+import { createProductKnowledgeIndex } from "../domain/product-knowledge.mjs";
 import {
   ARTICLE_ILLUSTRATION_HANDOFF,
   ARTICLE_ILLUSTRATION_SOURCE_TYPES,
@@ -45,6 +47,33 @@ const MAX_JOBS_RUNNING = 2;
 const MAX_SOURCE_MATERIAL_CHARACTERS = 120_000;
 const EDITORIAL_ILLUSTRATION_KIND = "editorial_illustration";
 const attachmentQueues = new WeakMap();
+const BUILT_IN_KNOWLEDGE = new URL("../../data/knowledge/yimeng-goat.jsonl", import.meta.url);
+let builtInProductKnowledge;
+
+function defaultProductKnowledge() {
+  builtInProductKnowledge ??= createProductKnowledgeIndex(readFileSync(BUILT_IN_KNOWLEDGE, "utf8"));
+  return builtInProductKnowledge;
+}
+
+function productSourceRows(knowledge) {
+  if (!knowledge) return [];
+  return knowledge.factCards.flatMap(card => card.sources.map(source => {
+    const snippet = [card.text, card.scope].filter(Boolean).join("\n");
+    return {
+      questionId: null,
+      title: source.title,
+      url: source.url,
+      domain: new URL(source.url).hostname,
+      snippet,
+      fetchedAt: null,
+      snippetHash: hashObject({ ...source, snippet }),
+      searchReceiptHash: null,
+      origin: "built_in_product_knowledge",
+      recordId: card.id,
+      verifiedAsOf: card.asOf,
+    };
+  })).slice(0, 12);
+}
 const ATTACHMENT_ROLES = Object.freeze({
   document: new Set(["application/pdf", "text/plain", "text/markdown"]),
   image: new Set(["image/png", "image/jpeg", "image/webp"]),
@@ -565,6 +594,7 @@ export class ContentDirectorService {
     mediaAssets = null,
     contentOps = null,
     videoRuntime = null,
+    productKnowledge,
     artifactRoot,
     clock = () => new Date(),
     autoStart = true,
@@ -583,7 +613,23 @@ export class ContentDirectorService {
     if (!["enabled", "shadow", "disabled"].includes(mode)) throw new Error("CONTENT_DIRECTOR_MODE_INVALID");
     this.mode = mode;
     this.enabled = mode !== "disabled";
+    this.productKnowledge = this.enabled ? (productKnowledge ?? defaultProductKnowledge()) : null;
     this.#artifactRoot = resolve(artifactRoot ?? join(dirname(store.filePath), "content-director"));
+  }
+
+  searchProductKnowledge(input) {
+    this.#assertEnabled();
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Object.keys(input).some(key => key !== "query")) {
+      fail(400, "CONTENT_KNOWLEDGE_QUERY_INVALID", "内置知识检索只接受 query。");
+    }
+    const query = boundedText(input.query, "query", 2000);
+    return this.productKnowledge.search({ query });
+  }
+
+  #knowledgeFields(input) {
+    const result = this.productKnowledge.search({ query: input.intent });
+    return result.matched ? { productKnowledge: result } : {};
   }
 
   getStatus() {
@@ -598,8 +644,12 @@ export class ContentDirectorService {
     };
   }
 
-  state() {
+  #assertEnabled() {
     if (!this.enabled) fail(503, "CONTENT_DIRECTOR_DISABLED", "创作总控已由功能开关关闭；旧内容入口与数据仍保留。");
+  }
+
+  state() {
+    this.#assertEnabled();
     if (this.#schedulerError) fail(503, "CONTENT_DIRECTOR_SCHEDULER_FAILED", "内容任务调度器出现未恢复错误，停止继续派发。", { cause: this.#schedulerError.code ?? "SCHEDULER_FAILED" });
     const state = this.store.snapshot();
     if (state.schemaVersion !== 4) fail(503, "CONTENT_DIRECTOR_MIGRATION_REQUIRED", "内容总控需要完成 v4 迁移。");
@@ -866,6 +916,7 @@ export class ContentDirectorService {
         persona: YAO_AYI_PERSONA_CONTRACT,
         ...articleStyleFields(stylePolicy),
         input: normalized,
+        ...this.#knowledgeFields(normalized),
         status: route.missing.length ? "needs_input" : (awaitStart ? "needs_resume" : "queued"),
         ...(awaitStart ? { awaitingExplicitStart: true } : {}),
         revision: 1,
@@ -965,6 +1016,7 @@ export class ContentDirectorService {
           persona: YAO_AYI_PERSONA_CONTRACT,
           ...articleStyleFields(row.stylePolicy),
           input: row.normalized,
+          ...this.#knowledgeFields(row.normalized),
           status: row.route.missing.length ? "needs_input" : (awaitStart ? "needs_resume" : "queued"),
           ...(awaitStart ? { awaitingExplicitStart: true } : {}),
           revision: 1,
@@ -1201,6 +1253,11 @@ export class ContentDirectorService {
       claims: state.claims,
       attachments: state.contentDirectorAttachments,
       contentOps,
+      ...(job.productKnowledge ? {
+        productKnowledge: job.productKnowledge,
+        researchBundle: state.contentResearchBundles.findLast(row => row.jobId === id &&
+          row.briefRevision === (job.briefRevision ?? 1)) ?? null,
+      } : {}),
     };
   }
 
@@ -1248,6 +1305,7 @@ export class ContentDirectorService {
       const job = state.contentDirectorJobs.find(row => row.id === id);
       assertJobVersion(job, ctx.ifMatch);
       job.input = normalized;
+      if (job.productKnowledge) job.briefRevision = (job.briefRevision ?? 1) + 1;
       if (stylePolicy) job.stylePolicy = stylePolicy;
       job.route = route;
       job.missing = upsertMissing(route.missing);
@@ -2227,6 +2285,7 @@ export class ContentDirectorService {
       claimIds: job.input.claimIds,
       claims: claims.map(claim => ({ id: claim.id, text: claim.text, type: claim.type, source: claim.source })),
       sourceMaterials: materials,
+      ...(job.productKnowledge ? { productKnowledgeHash: hashObject(job.productKnowledge) } : {}),
     };
   }
 
@@ -2387,6 +2446,48 @@ export class ContentDirectorService {
     });
   }
 
+  async #recordResearchBundle(job, briefHash, research) {
+    const id = job.id;
+    const bundleHash = hashObject(research);
+    if (this.state().contentResearchBundles.some(row => row.jobId === id &&
+        row.briefHash === briefHash && row.bundleHash === bundleHash && row.briefRevision === (job.briefRevision ?? 1))) return;
+    const artifact = await this.#writeArtifact(id, `research-sources-${bundleHash.slice(0, 12)}.json`, research, "application/json");
+    await this.store.mutate({
+      type: "content_director.research_bundle_recorded",
+      actor: "content-director-worker",
+      payload: { jobId: id, sourceCount: research.sources.length, bundleHash },
+    }, state => {
+      const current = state.contentDirectorJobs.find(row => row.id === id);
+      if (current.status === "cancelled" || current.pauseRequested) {
+        fail(409, current.status === "cancelled" ? "CONTENT_JOB_CANCELLED" : "CONTENT_JOB_PAUSED", "内容任务已取消或暂停。");
+      }
+      const at = this.clock().toISOString();
+      const briefRevision = job.briefRevision ?? 1;
+      const existing = state.contentResearchBundles.find(row => row.jobId === id &&
+        row.briefHash === briefHash && (row.briefRevision ?? 1) === briefRevision);
+      const fields = {
+        plan: research.plan,
+        sources: research.sources,
+        ...(research.productKnowledge ? { productKnowledge: research.productKnowledge } : {}),
+        artifact,
+        briefRevision,
+        bundleHash,
+        updatedAt: at,
+      };
+      if (existing) Object.assign(existing, fields);
+      else state.contentResearchBundles.push({
+        id: `CRB-${randomBytes(10).toString("hex")}`,
+        schema: "pengmanager.content-research-bundle/v1",
+        jobId: id,
+        briefHash,
+        ...fields,
+        createdAt: at,
+      });
+      if (!current.artifacts.some(row => row.name === artifact.name)) current.artifacts.push(artifact);
+      return null;
+    });
+  }
+
   async #processArticle(id) {
     const state = this.state();
     const job = state.contentDirectorJobs.find(row => row.id === id);
@@ -2414,7 +2515,13 @@ export class ContentDirectorService {
     await this.#finishStep(id, step, { output: { briefHash }, artifact: briefArtifact });
     await this.#assertLive(id);
 
-    let research = { plan: null, sources: [], claims: brief.claims };
+    const productKnowledge = job.productKnowledge;
+    let research = {
+      plan: null,
+      sources: productSourceRows(productKnowledge),
+      claims: brief.claims,
+      ...(productKnowledge ? { productKnowledge } : {}),
+    };
     if (job.input.allowWebResearch) {
       const planKey = `plan:${briefHash}`;
       const cachedPlan = this.#successfulStep(id, "research.plan", planKey);
@@ -2422,7 +2529,7 @@ export class ContentDirectorService {
         research.plan = validateResearchPlan(await this.#stepJsonArtifact(id, cachedPlan));
       } else {
         step = await this.#beginStep(id, "research.plan", planKey, brief);
-        const planned = await this.model.planResearch(brief);
+        const planned = await this.model.planResearch(productKnowledge ? { ...brief, productKnowledge } : brief);
         research.plan = validateResearchPlan(planned.value);
         const planArtifact = await this.#writeArtifact(id, `research-plan-${hashObject(research.plan).slice(0, 12)}.json`, research.plan, "application/json");
         await this.#finishStep(id, step, { output: { questions: research.plan.questions.length }, artifact: planArtifact, receipt: planned.receipt });
@@ -2459,24 +2566,8 @@ export class ContentDirectorService {
           allSources.push(...rows);
         }
       }
-      research.sources = [...new Map(allSources.map(source => [`${source.url}:${source.snippetHash}`, source])).values()].slice(0, 24);
-      const sourceBundleArtifact = await this.#writeArtifact(id, `research-sources-${hashObject(research.sources).slice(0, 12)}.json`, research, "application/json");
-      await this.store.mutate({ type: "content_director.research_bundle_recorded", actor: "content-director-worker", payload: { jobId: id, sourceCount: research.sources.length } }, next => {
-        const existing = next.contentResearchBundles.find(row => row.jobId === id && row.briefHash === briefHash);
-        if (existing) Object.assign(existing, { sources: research.sources, artifact: sourceBundleArtifact, updatedAt: this.clock().toISOString() });
-        else next.contentResearchBundles.push({
-          id: `CRB-${randomBytes(10).toString("hex")}`,
-          schema: "pengmanager.content-research-bundle/v1",
-          jobId: id,
-          briefHash,
-          plan: research.plan,
-          sources: research.sources,
-          artifact: sourceBundleArtifact,
-          createdAt: this.clock().toISOString(),
-          updatedAt: this.clock().toISOString(),
-        });
-        return existing ?? null;
-      });
+      const sources = [...research.sources, ...allSources];
+      research.sources = [...new Map(sources.map(source => [`${source.url}:${source.snippetHash}`, source])).values()].slice(0, 24);
     } else {
       const claimsKey = `claims-only:${briefHash}`;
       const cachedResearch = this.#successfulStep(id, "research.plan", claimsKey);
@@ -2485,8 +2576,14 @@ export class ContentDirectorService {
       } else {
         step = await this.#beginStep(id, "research.plan", claimsKey, brief);
         const planArtifact = await this.#writeArtifact(id, `research-claims-${briefHash.slice(0, 12)}.json`, research, "application/json");
-        await this.#finishStep(id, step, { output: { mode: "claims-only", sourceCount: brief.claims.length }, artifact: planArtifact });
+        await this.#finishStep(id, step, {
+          output: { mode: productKnowledge ? "built-in-and-claims" : "claims-only", sourceCount: brief.claims.length + research.sources.length },
+          artifact: planArtifact,
+        });
       }
+    }
+    if (job.input.allowWebResearch || productKnowledge) {
+      await this.#recordResearchBundle(job, briefHash, research);
     }
 
     let outline;
@@ -2529,7 +2626,7 @@ export class ContentDirectorService {
       const input = {
         brief,
         ...articleStyleFields(job.stylePolicy),
-        research: { sources: evidence.sources, claims: evidence.claims },
+        research: { sources: evidence.sources, claims: evidence.claims, ...(productKnowledge ? { productKnowledge } : {}) },
         outline,
         section,
         previousSections: sections.map(row => ({ title: row.title, summary: row.body.slice(0, 500) })),
@@ -2603,7 +2700,11 @@ export class ContentDirectorService {
         sections[index] = await this.#repairSection(id, {
           brief,
           ...articleStyleFields(job.stylePolicy),
-          research: { sources: research.sources, claims: brief.claims },
+          research: {
+            sources: research.sources,
+            claims: brief.claims,
+            ...(productKnowledge ? { productKnowledge } : {}),
+          },
           outline,
           section: outline.sections[index],
           currentSection: sections[index],
@@ -3107,18 +3208,20 @@ export class ContentDirectorService {
     const job = state.contentDirectorJobs.find(row => row.id === id);
     const visualForm = jobArticleVisualForm(job);
     const sourceHash = articleHash(article, job.persona ?? YAO_AYI_PERSONA_CONTRACT);
-    const planKey = `visuals:${sourceHash}`;
+    const planKey = `visuals:${sourceHash}${brief.productKnowledgeHash ? ":" + brief.productKnowledgeHash : ""}`;
     const cachedPlan = this.#successfulStep(id, "visual.plan", planKey);
     let plan = await this.#stepJsonArtifact(id, cachedPlan);
     if (plan) {
       assertTechnicalVisualKinds(visualForm, plan.visuals);
     } else {
+      const research = job.productKnowledge ? { productKnowledge: job.productKnowledge, sources: productSourceRows(job.productKnowledge) } : null;
       const planStep = await this.#beginStep(id, "visual.plan", planKey, { article: sourceHash, brief, requestedKinds: visualForm.kinds });
       const result = await this.model.planVisuals({
         article,
         brief,
         requestedKinds: visualForm.kinds,
         contract: "architecture|flow nodes+edges; chart data; infographic items",
+        ...(research ? { research } : {}),
       });
       plan = normalizeVisualPlan(result.value, { articleHash: sourceHash, authorizedClaimIds: brief.claimIds });
       assertTechnicalVisualKinds(visualForm, plan.visuals);
@@ -3190,9 +3293,13 @@ export class ContentDirectorService {
   async #processPureVisual(id) {
     if (!this.model) fail(503, "CONTENT_MODEL_UNAVAILABLE", "视觉生产线需要当前授权模型。");
     const job = this.state().contentDirectorJobs.find(row => row.id === id);
-    const inputHash = hashObject(job.input);
-    const step = await this.#beginStep(id, "visual.plan", `pure-visual:${inputHash}`, job.input);
-    const result = await this.model.planVisuals(job.input);
+    const input = job.productKnowledge ? {
+      ...job.input,
+      research: { productKnowledge: job.productKnowledge, sources: productSourceRows(job.productKnowledge) },
+    } : job.input;
+    const inputHash = hashObject(input);
+    const step = await this.#beginStep(id, "visual.plan", `pure-visual:${inputHash}`, input);
+    const result = await this.model.planVisuals(input);
     const plan = normalizeVisualPlan(result.value, { authorizedClaimIds: job.input.claimIds });
     const planArtifact = await this.#writeArtifact(id, `visual-plan-${hashObject(plan).slice(0, 12)}.json`, plan, "application/json");
     await this.#finishStep(id, step, { output: { visualCount: plan.visuals.length }, artifact: planArtifact, receipt: result.receipt });
@@ -3282,7 +3389,12 @@ export class ContentDirectorService {
         capabilityError = error?.code ?? "VIDEO_CAPABILITIES_UNAVAILABLE";
       }
     }
-    const handoff = createContentVideoHandoff(job, { capabilities });
+    const nativeHandoff = createContentVideoHandoff(job, { capabilities });
+    const handoff = job.productKnowledge ? {
+      ...nativeHandoff,
+      productKnowledge: job.productKnowledge,
+      handoffHash: hashObject({ nativeHandoffHash: nativeHandoff.handoffHash, productKnowledge: job.productKnowledge }),
+    } : nativeHandoff;
     const plan = {
       schema: "pengmanager.content-video-plan/v1",
       artifactKind: job.artifactKind,

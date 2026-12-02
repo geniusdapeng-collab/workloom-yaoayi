@@ -45,6 +45,12 @@ export async function routeContentDirector({
   if ([...url.searchParams].length) throw new ApiError(400, "CONTENT_DIRECTOR_QUERY_INVALID", "内容总控接口不接受查询参数。");
   const ctx = adminContext(request, principal);
 
+  if (path === "/api/content-director/product-knowledge/search") {
+    if (request.method !== "POST") { methodNotAllowed(response, ["POST"]); return true; }
+    writeJson(response, 200, contentDirector.searchProductKnowledge(await readJsonBody(request)));
+    return true;
+  }
+
   if (path === "/api/content-director/metrics") {
     if (request.method !== "GET") { methodNotAllowed(response, ["GET"]); return true; }
     writeJson(response, 200, contentDirector.getMetrics());

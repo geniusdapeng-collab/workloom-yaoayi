@@ -888,6 +888,62 @@ test("unscoped global-length and Chinese section-title findings receive bounded 
   }
 });
 
+test("retry reuses a pre-index article repair checkpoint without another model call", async t => {
+  const model = new StubModel();
+  const audit = model.auditArticle.bind(model);
+  const repairedLine = "我会先核对回执上的交付内容，再记录审核结果。";
+  let audits = 0;
+  let repairInput;
+  model.auditArticle = async () => {
+    audits += 1;
+    if (audits === 2) throw new Error("fixture interrupted after repair");
+    const result = await audit();
+    if (audits === 1) {
+      result.value.findings = [{
+        severity: "major", dimension: "facts", code: "UNCLEAR_RECEIPT", location: "section:problem",
+        message: "说明如何核对回执。", allowedChanges: ["section:problem"],
+      }];
+    }
+    return result;
+  };
+  model.repairSection = async input => {
+    repairInput = structuredClone(input);
+    const paragraphs = [...input.currentSection.paragraphs];
+    paragraphs[0] = repairedLine + paragraphs[0];
+    return { value: { ...input.currentSection, paragraphs }, receipt: modelReceipt("first-repair") };
+  };
+  const f = await fixture(t, model);
+  const job = await f.director.createJob({
+    intent: "写一篇技术文章，说明怎么核验一次真实业务交付",
+    explicitKind: "article",
+    claimIds: ["C003"],
+    allowWebResearch: false,
+    targetLength: { minCharacters: 1500, maxCharacters: 2500 },
+  }, context());
+  await assert.rejects(f.director.processJob(job.id), /fixture interrupted after repair/u);
+  const failed = await f.director.getJob(job.id);
+  const repair = failed.steps.find(step => step.kind === "article.repair");
+  assert.equal(repair.status, "succeeded");
+  const historicalInputHash = hashObject({
+    ...repairInput,
+    research: { sources: repairInput.research.sources, claims: repairInput.brief.claims },
+  });
+  await f.store.mutate({ type: "fixture.pre_index_repair", actor: "test" }, state => {
+    const step = state.contentDirectorSteps.find(row => row.id === repair.id);
+    step.inputHash = historicalInputHash;
+    step.key = `${repair.output.sectionKey}:round-${repair.output.round}:${repair.output.beforeHash}:${historicalInputHash}`;
+  });
+
+  model.repairSection = () => assert.fail("resuming an unchanged repair must reuse its existing artifact");
+  await f.director.startJob(job.id, { ...context(), ifMatch: failed.etag });
+  const resumed = await f.director.processJob(job.id);
+  assert.equal(resumed.editorialIllustration.status, "waiting_for_images");
+  assert.ok(resumed.articleDraft.article.sections[0].paragraphs[0].startsWith(repairedLine));
+  const resumedRepairs = resumed.steps.filter(step => step.kind === "article.repair");
+  assert.deepEqual(resumedRepairs.map(step => step.id), [repair.id]);
+  assert.deepEqual(resumedRepairs[0].receipt, repair.receipt);
+});
+
 test("exact audit locations recover section and paragraph scopes without interpreting prose as permission", async t => {
   class ScopedRepairModel extends StubModel {
     audits = 0;
