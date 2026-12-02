@@ -594,7 +594,7 @@ export class ContentDirectorService {
     mediaAssets = null,
     contentOps = null,
     videoRuntime = null,
-    productKnowledge = defaultProductKnowledge(),
+    productKnowledge,
     artifactRoot,
     clock = () => new Date(),
     autoStart = true,
@@ -608,16 +608,17 @@ export class ContentDirectorService {
     this.mediaAssets = mediaAssets;
     this.contentOps = contentOps;
     this.videoRuntime = videoRuntime;
-    this.productKnowledge = productKnowledge;
     this.clock = clock;
     this.autoStart = autoStart !== false;
     if (!["enabled", "shadow", "disabled"].includes(mode)) throw new Error("CONTENT_DIRECTOR_MODE_INVALID");
     this.mode = mode;
     this.enabled = mode !== "disabled";
+    this.productKnowledge = this.enabled ? (productKnowledge ?? defaultProductKnowledge()) : null;
     this.#artifactRoot = resolve(artifactRoot ?? join(dirname(store.filePath), "content-director"));
   }
 
   searchProductKnowledge(input) {
+    this.#assertEnabled();
     if (!input || typeof input !== "object" || Array.isArray(input) ||
         Object.keys(input).some(key => key !== "query")) {
       fail(400, "CONTENT_KNOWLEDGE_QUERY_INVALID", "内置知识检索只接受 query。");
@@ -643,8 +644,12 @@ export class ContentDirectorService {
     };
   }
 
-  state() {
+  #assertEnabled() {
     if (!this.enabled) fail(503, "CONTENT_DIRECTOR_DISABLED", "创作总控已由功能开关关闭；旧内容入口与数据仍保留。");
+  }
+
+  state() {
+    this.#assertEnabled();
     if (this.#schedulerError) fail(503, "CONTENT_DIRECTOR_SCHEDULER_FAILED", "内容任务调度器出现未恢复错误，停止继续派发。", { cause: this.#schedulerError.code ?? "SCHEDULER_FAILED" });
     const state = this.store.snapshot();
     if (state.schemaVersion !== 4) fail(503, "CONTENT_DIRECTOR_MIGRATION_REQUIRED", "内容总控需要完成 v4 迁移。");
@@ -2695,7 +2700,11 @@ export class ContentDirectorService {
         sections[index] = await this.#repairSection(id, {
           brief,
           ...articleStyleFields(job.stylePolicy),
-          research,
+          research: {
+            sources: research.sources,
+            claims: brief.claims,
+            ...(productKnowledge ? { productKnowledge } : {}),
+          },
           outline,
           section: outline.sections[index],
           currentSection: sections[index],

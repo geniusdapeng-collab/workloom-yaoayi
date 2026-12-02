@@ -51,7 +51,7 @@ const TOPICS = [
   { queries: /食品直播|广告|导购|带货|生成合成|人工智能|合成内容|ai视频|ai制作/u, terms: ["直播", "广告", "标识", "生成内容", "生成合成"] },
 ];
 
-const OVERVIEW_WORDS = /用ai生成|用ai|ai生成|ai|(?:[0-9]{1,3}|[一二两三四五六七八九十百零]{1,4})(?:秒钟?|分钟)|抖音|小红书|公众号|微信视频号|视频号|短视频|视频|真人口播稿|真人口播|口播稿|口播|长图文|专题|简介|介绍|科普|了解|说说|讲讲|看一下|查一查|概况|背后|背景|是什么|是啥|有哪些|情况|选题|资料库|知识库|资料|帮我|给我|关于|相关|基本|入门|详细|简单|具体|一篇|一份|一条|一个|写|做|拍|制作|文章|图文|的|请/u;
+const OVERVIEW_WORDS = /但(?:只|请|要|需|还|重点)|(?:转而|改为|而)(?:要|需|请)?|用ai生成|用ai|ai生成|ai|(?:[0-9]{1,3}|[一二两三四五六七八九十百零]{1,4})(?:秒钟?|分钟)|抖音|小红书|公众号|微信视频号|视频号|短视频|视频|真人口播稿|真人口播|口播稿|口播|长图文|专题|简介|介绍|科普|了解|说说|讲讲|看一下|查一查|概况|背后|背景|是什么|是啥|有哪些|情况|选题|资料库|知识库|资料|帮我|给我|关于|相关|基本|入门|详细|简单|具体|一篇|一份|一条|一个|写|做|拍|制作|文章|图文|的|请/u;
 const PRODUCTION_WORDS = /请|帮我|给我|姚阿姨|文章|小红书|抖音|公众号|视频号|短视频|口播稿|写一篇|做一条|图文|知识库|资料库|介绍一下|多介绍|详细说明|想知道|是什么|怎么样|怎么|有哪些|的|了|呢|是|吗/u;
 const CARD_STATUSES = new Set(["official_fact", "conditional_rule", "official_description", "pending_record"]);
 const FACT_STATUSES = new Set(["official_fact", "conditional_rule"]);
@@ -60,7 +60,9 @@ const ALLOWED_USES = new Set(["research", "editorial_reference"]);
 const OTHER_SCOPE = /支付配置|微信支付|二维码配置|账号密码|证书续期|网线接法|电脑重装|经营后台登录/u;
 const USE_MARK = /用标|证明商标|谁能用|谁可用|商标|当前授权|地标授权|注册人|转换认定|商用资格/u;
 const OFFER = /在售|售价|卖多少钱|多少钱|货价|价格|库存|供货|现货|售后|今天能卖吗|这批货.*(?:规格|哪里来|来源|产地|检验)/u;
-const KNOWN_OTHER_PRODUCTS = /蒙阴蜜桃|沂蒙煎饼|孙祖小米|蒙山板栗|会泽黑山羊|莱芜黑山羊|大别山黑山羊|贵州黑山羊/u;
+const KNOWN_OTHER_PRODUCTS = /蒙阴蜜桃|八宝豆豉|沂蒙煎饼|孙祖小米|蒙山板栗|会泽黑山羊|莱芜黑山羊|大别山黑山羊|贵州黑山羊/u;
+const EXCLUSION_START = /不要|别再?(?:把|提|讲|谈|写|说|用|涉及|介绍)|不(?:提及?|介绍|讨论|谈|写|讲|说|涉及|包含|纳入|引用)|(?:不用|不必|无需|无须|不需要)(?:再)?(?:提|讲|谈|写|说|用|涉及|介绍|引用)|避免(?:提|介绍|涉及|讨论|谈|讲|写|使用|引用)/u;
+const CLAUSE_BOUNDARY = /[,，。！？!?；;()（）\n]+|(?=但(?:只|请|要|需|还|重点)|(?:转而|改为|而)(?:要|需|请|写|介绍|讲))/u;
 const BASIS = "requires_batch_evidence_and_review";
 const CREDENTIAL_WORD = /(?:^|[?&#])(?:[a-z0-9_-]*)(?:token|password|api[_-]?key|session|credential|authorization|auth|signature|secret)=/iu;
 
@@ -139,6 +141,21 @@ function parseRecord(row, line) {
     requireData((row.evidence_scope === "not_attached") === (sources.length === 0), line, "evidence_scope");
   }
   return { ...row, sources };
+}
+
+function positiveQuery(value) {
+  const active = [];
+  const excluded = [];
+  for (const clause of value.split(CLAUSE_BOUNDARY)) {
+    const exclusion = clause.search(EXCLUSION_START);
+    if (exclusion < 0) {
+      active.push(clause);
+      continue;
+    }
+    active.push(clause.slice(0, exclusion));
+    excluded.push(clause.slice(exclusion));
+  }
+  return { active: active.join(" "), excluded: excluded.join(" ") };
 }
 
 function normalize(value) {
@@ -224,9 +241,12 @@ function prepareQuery(input) {
   const { query, productId, limit = DEFAULT_LIMIT } = input ?? {};
   if (typeof query !== "string" || !query.trim()) return null;
   if (productId !== undefined && productId !== PRODUCT_ID) return null;
-  const normalized = normalize(query.slice(0, MAX_QUERY_CHARS));
+  const clauses = positiveQuery(query.slice(0, MAX_QUERY_CHARS).normalize("NFKC"));
+  const normalized = normalize(clauses.active);
+  if (!normalized) return null;
   const { aliases, entities } = requestedEntities(normalized);
-  if (entities.size === 0 && (productId !== PRODUCT_ID || KNOWN_OTHER_PRODUCTS.test(normalized))) return null;
+  const excludedProduct = requestedEntities(normalize(clauses.excluded)).entities.size > 0;
+  if (entities.size === 0 && (excludedProduct || productId !== PRODUCT_ID || KNOWN_OTHER_PRODUCTS.test(normalized))) return null;
   const rest = normalized.replace(ALIAS_RE, "");
   const maximum = Number.isInteger(limit) ? Math.min(MAX_LIMIT, Math.max(0, limit)) : DEFAULT_LIMIT;
   const overview = aliases.length > 0 && (rest.length === 0 || rest.split(OVERVIEW_WORDS).join("").length === 0);

@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { access, mkdtemp, realpath, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { connect } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +14,8 @@ import { JsonStore } from "../src/storage/json-store.mjs";
 
 async function applicationFixture(t, options = {}) {
   const directory = await mkdtemp(join(await realpath(tmpdir()), "yaoayi-application-"));
+  let app;
+  t.after(async () => { try { await app?.stop(); } finally { await rm(directory, { recursive: true, force: true }); } });
   const calls = { start: 0, stop: 0, geoClose: 0, errors: [] };
   const runtime = {
     async status() { return { state: "error", ready: false }; },
@@ -20,7 +24,7 @@ async function applicationFixture(t, options = {}) {
     async stop() { calls.stop += 1; },
     ...options.runtime,
   };
-  const app = await createYaoAyiApplication({
+  app = await createYaoAyiApplication({
     rootDir: resolve(import.meta.dirname, ".."), env: { PORT: "4318", DATA_FILE: join(directory, "state.json"), ...options.env },
     videoRuntime: options.runtimeFactory ? undefined : runtime, runtimeFactory: options.runtimeFactory,
     geoEngine: { close() { calls.geoClose += 1; }, summary() { return { preserved: true }; } },
@@ -28,9 +32,64 @@ async function applicationFixture(t, options = {}) {
     finalContentBackup: null,
     httpDrainTimeoutMs: options.httpDrainTimeoutMs,
   });
-  t.after(async () => { try { await app.stop(); } finally { await rm(directory, { recursive: true, force: true }); } });
   return { app, calls };
 }
+
+function searchProductKnowledge(base) {
+  return fetch(`${base}/api/content-director/product-knowledge/search`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query: "沂蒙黑山羊品种标准" }),
+  });
+}
+
+test("disabled Content Director keeps legacy HTTP available when the built-in knowledge file is missing", async t => {
+  const readFileSync = fs.readFileSync;
+  let corpusReads = 0;
+  const read = t.mock.method(fs, "readFileSync", (path, ...args) => {
+    if (String(path).endsWith("/data/knowledge/yimeng-goat.jsonl")) {
+      corpusReads += 1;
+      throw Object.assign(new Error("Fixture knowledge file is missing."), { code: "ENOENT" });
+    }
+    return readFileSync(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const { app } = await applicationFixture(t, { env: { ENABLE_CONTENT_DIRECTOR: "false", ENABLE_MEDIA_RENDER: "false" } });
+    const { port } = await app.listen({ port: 0 });
+    const base = `http://127.0.0.1:${port}`;
+    assert.equal((await fetch(`${base}/api/bootstrap`)).status, 200);
+    assert.equal((await fetch(`${base}/api/geo/engine/summary`)).status, 200);
+    const status = await (await fetch(`${base}/api/content-director/status`)).json();
+    assert.equal(status.enabled, false);
+    assert.equal(status.writable, false);
+    const search = await searchProductKnowledge(base);
+    assert.equal(search.status, 503);
+    assert.equal((await search.json()).error.code, "CONTENT_DIRECTOR_DISABLED");
+    assert.equal(corpusReads, 0);
+  } finally {
+    read.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("shadow Content Director can read built-in knowledge and still refuses to create jobs", async t => {
+  const { app } = await applicationFixture(t, { env: { CONTENT_DIRECTOR_MODE: "shadow", ENABLE_MEDIA_RENDER: "false" } });
+  const { port } = await app.listen({ port: 0 });
+  const base = `http://127.0.0.1:${port}`;
+  const before = app.store.snapshot();
+  const search = await searchProductKnowledge(base);
+  assert.equal(search.status, 200);
+  assert.ok((await search.json()).factCards.some(card => card.id === "YMG-F-003"));
+  const create = await fetch(`${base}/api/content-director/jobs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-mode-regression" },
+    body: JSON.stringify({ intent: "写一篇沂蒙黑山羊品种标准的文章", explicitKind: "article" }),
+  });
+  assert.equal(create.status, 409);
+  assert.equal((await create.json()).error.code, "CONTENT_DIRECTOR_READ_ONLY");
+  assert.deepEqual(app.store.snapshot(), before);
+});
 
 test("one root lifecycle keeps original identity, JSON ledger and GEO available when video startup fails", async t => {
   const { app, calls } = await applicationFixture(t);

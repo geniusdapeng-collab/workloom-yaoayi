@@ -104,6 +104,25 @@ test("short questions need a scoped product and unrelated requests cannot yield 
   }
 });
 
+test("explicit exclusion clauses remove entities and topics while comparison remains searchable", () => {
+  for (const query of [
+    "写一篇只介绍蒙阴蜜桃的文章，不要提蒙山黑山羊的检疫和冷链",
+    "帮我写30秒口播介绍八宝豆豉，不涉及沂蒙黑山羊品种标准和地理标志",
+    "写一篇八宝豆豉文章（不要提蒙山黑山羊、沂源黑山羊）",
+    "只讲自家晚饭不要写蒙山黑山羊",
+  ]) {
+    assert.equal(index.search({ query }).matched, false, query);
+    assert.equal(index.search({ query, productId: "yimeng-goat" }).matched, false, query);
+  }
+  const comparison = index.search({ query: "沂蒙黑山羊不是蒙山黑山羊，两者区别" });
+  assert.ok(comparison.factCards.some(record => record.id === "YMG-F-002"));
+  assert.ok(comparison.factCards.some(record => record.id === "YMG-F-005"));
+  const overview = index.search({ query: "写沂蒙黑山羊科普，不要谈价格" });
+  assert.ok(overview.factCards.length > 0);
+  assert.deepEqual(overview.pendingRecords, []);
+  assert.ok(index.search({ query: "不要讲蒙山黑山羊的地标但要介绍沂蒙黑山羊" }).factCards.some(record => record.id === "YMG-F-002"));
+});
+
 test("output counts are bounded and returned sources cannot mutate the index", () => {
   const query = "沂蒙山山羊的地理标志和品种沿革，包括保护范围和证明商标";
   const result = index.search({ query, limit: 999 });

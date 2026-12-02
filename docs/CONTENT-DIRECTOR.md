@@ -7,8 +7,8 @@
 | 环境变量 | 行为 |
 | --- | --- |
 | `CONTENT_DIRECTOR_MODE=enabled` | 默认模式，允许创建、执行、审核和物化 Job |
-| `CONTENT_DIRECTOR_MODE=shadow` | 只允许 `/resolve-intent` 路由观测；拒绝 Job、附件和视频写入 |
-| `ENABLE_CONTENT_DIRECTOR=false` | 一键关闭新入口；历史状态和私有文件保持只读保留 |
+| `CONTENT_DIRECTOR_MODE=shadow` | 允许路由观测和本地知识检索，拒绝新建或启动 Job、上传附件和启动视频生产 |
+| `ENABLE_CONTENT_DIRECTOR=false` | 关闭创作总控，不加载内置知识文件。管理员知识检索返回 `503 CONTENT_DIRECTOR_DISABLED`，历史状态和私有文件保留 |
 
 关闭后，旧“编辑出版”“内容运营师”和本机视频入口继续可用。不要删除 `var/content-director/` 来“完成回滚”；历史 Job、附件、审核报告和冻结包必须保留。
 
@@ -218,6 +218,7 @@ video.mixed.v1
 GET    /api/content-director/status
 GET    /api/content-director/metrics
 POST   /api/content-director/resolve-intent
+POST   /api/content-director/product-knowledge/search
 GET    /api/content-director/jobs
 POST   /api/content-director/jobs
 GET    /api/content-director/jobs/:id
