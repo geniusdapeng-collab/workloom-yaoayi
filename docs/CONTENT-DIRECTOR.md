@@ -108,6 +108,8 @@ edition.materialize（人工批准后）
 - 定点修复只接收当前 finding 和允许范围，并通过新 revision 留痕。
 - `approve` 必须绑定当前 `contentHash` 和准确 ETag，至少三张已抄存和核验的正文图，以及同一 hash 的 `quality.final`。
 
+匹配沂蒙山山羊的主题会读取[内置物产事实索引](PRODUCT-KNOWLEDGE.md)。只读查询和关闭联网后的检索均在本地执行。图文研究包与视频交接保留来源和范围，事实批准仍按现有 Claim 和发布审核流程。
+
 30 个离线主题的结构回归位于 `tests/article-pipeline-regression.test.mjs`。
 
 ### 中文文章文风
