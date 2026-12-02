@@ -242,7 +242,8 @@ export function mountContentDirector({ api, getData, showError } = {}) {
     </section>`;
   }
 
-  function productKnowledgeMarkup(knowledge) {
+  function productKnowledgeMarkup(job, expandedJobId) {
+    const knowledge = job.productKnowledge;
     if (!knowledge?.matched) return "";
     const cards = knowledge.factCards ?? [];
     const pending = knowledge.pendingRecords ?? [];
@@ -250,14 +251,14 @@ export function mountContentDirector({ api, getData, showError } = {}) {
       const url = safePublicUrl(source.url, { relative: false });
       return url ? `<li><a class="text-link" href="${html(url)}" target="_blank" rel="noopener noreferrer">${html(source.title)}</a>${source.locator ? ` · ${html(source.locator)}` : ""}</li>` : "";
     }).join("");
-    return `<details class="cd-result" data-cd-product-knowledge><summary><strong>内置物产事实索引</strong> · ${cards.length} 条可核资料</summary>
+    return `<details class="cd-result" data-cd-product-knowledge="${html(job.id)}" ${expandedJobId === job.id ? "open" : ""}><summary><strong>内置物产事实索引</strong> · ${cards.length} 条可核资料</summary>
       <p>资料供研究和审核。具体商品、批次、经营数据与商标用标按对应凭证审核。</p>
       ${cards.length ? cards.map(card => `<article><p>${html(card.text)}</p><small>${html(card.scope)}</small><ul class="cd-list">${sources(card)}</ul></article>`).join("") : "<p>没有匹配到可引用的官方事实卡。</p>"}
       ${pending.length ? `<p><strong>待补证</strong></p>${list(pending.map(row => row.text))}` : ""}
     </details>`;
   }
 
-  function jobDetail() {
+  function jobDetail(expandedJobId) {
     const job = state.selectedJob;
     if (!job) return `<div class="cd-empty"><strong>请选择一个内容 Job</strong><p>阶段、输入、预算状态、审核问题和产物都从真实账本读取。</p></div>`;
     const result = job.result;
@@ -275,7 +276,7 @@ export function mountContentDirector({ api, getData, showError } = {}) {
       ${visualGate ? `<section class="cd-warning" role="status" data-cd-visual-gate><strong>待配图核验</strong><p>${html(visualGate.message)}</p>${result ? `<small>历史任务状态 ${html(STATUS_LABELS[job.status] || job.status)}</small>` : ""}</section>` : ""}
       ${missing.length ? `<section class="cd-warning"><strong>待补输入</strong>${list(missing)}</section>` : ""}
       <ol class="cd-steps">${steps.map(step => `<li data-state="${html(step.status)}"><strong>${html(STEP_LABELS[step.kind] || step.kind)}</strong><span>${html(step.status)}</span>${step.error ? `<p>${html(step.error.code)} · ${html(step.error.message)}</p>` : ""}${step.output ? `<details><summary>查看阶段回执</summary><pre>${html(JSON.stringify(step.output, null, 2))}</pre></details>` : ""}</li>`).join("")}</ol>
-      ${productKnowledgeMarkup(job.productKnowledge)}
+      ${productKnowledgeMarkup(job, expandedJobId)}
       ${article?.body ? `<section class="cd-result"><h4>${result?.article ? "完整正文" : "已冻结的初审正文"}</h4><pre class="cd-article-body">${html(article.body)}</pre></section>` : ""}
       ${illustrationRequest(job)}
       ${job.visualSpecs?.length ? `<section class="cd-visuals"><h4>${visualGate ? "历史视觉附件" : "正文配图与图表"}</h4>${job.visualSpecs.map(spec => {
@@ -314,10 +315,11 @@ export function mountContentDirector({ api, getData, showError } = {}) {
       return;
     }
     const metrics = state.metrics;
+    const expandedJobId = root.querySelector("[data-cd-product-knowledge][open]")?.dataset.cdProductKnowledge;
     root.innerHTML = `<div class="cd-workspace">${formMarkup()}
       ${metrics ? `<section class="cd-metrics"><article><span>内容 Job</span><strong>${html(metrics.jobs?.total ?? 0)}</strong><small>${html(Object.entries(metrics.jobs?.byStatus || {}).filter(([, count]) => count).map(([name, count]) => `${STATUS_LABELS[name] || name} ${count}`).join(" · "))}</small></article><article><span>平均路由置信度</span><strong>${metrics.routing?.averageConfidence == null ? "无样本" : `${Math.round(metrics.routing.averageConfidence * 100)}%`}</strong><small>显式类型直接锁定，模糊意图才调用模型。</small></article><article><span>首次质量通过率</span><strong>${metrics.article?.firstPassQualityRate == null ? "无样本" : `${Math.round(metrics.article.firstPassQualityRate * 100)}%`}</strong><small>blocker ${html(metrics.article?.openBlockers ?? 0)} · major ${html(metrics.article?.openMajors ?? 0)}</small></article><article><span>图表 PNG 成功率</span><strong>${metrics.visual?.pngSuccessRate == null ? "无样本" : `${Math.round(metrics.visual.pngSuccessRate * 100)}%`}</strong><small>${html(metrics.visual?.active ?? 0)} 张当前有效图 · ${html(metrics.evidence?.researchSources ?? 0)} 条研究来源</small></article></section>` : ""}
       <div class="cd-panel-heading cd-jobs-heading"><div><p class="cd-eyebrow">Persistent jobs</p><h3>内容任务</h3></div><button class="ghost-button" type="button" data-cd-refresh>刷新</button></div>
-      <div class="cd-layout"><section class="cd-jobs" aria-label="内容任务列表">${state.jobs.length ? state.jobs.map(job => `<button type="button" data-cd-job="${html(job.id)}" data-active="${job.id === state.selectedJob?.id}"><strong>${html(job.input?.intent?.slice(0, 60) || job.id)}</strong><span>${html(ARTIFACT_LABELS[job.artifactKind] || job.artifactKind)} · ${html(time(job.updatedAt))}</span>${jobStatus(job.id === state.selectedJob?.id ? state.selectedJob : job)}</button>`).join("") : `<div class="cd-empty"><strong>还没有内容 Job</strong><p>从上面的输入创建第一条。</p></div>`}</section><section>${jobDetail()}</section></div>
+      <div class="cd-layout"><section class="cd-jobs" aria-label="内容任务列表">${state.jobs.length ? state.jobs.map(job => `<button type="button" data-cd-job="${html(job.id)}" data-active="${job.id === state.selectedJob?.id}"><strong>${html(job.input?.intent?.slice(0, 60) || job.id)}</strong><span>${html(ARTIFACT_LABELS[job.artifactKind] || job.artifactKind)} · ${html(time(job.updatedAt))}</span>${jobStatus(job.id === state.selectedJob?.id ? state.selectedJob : job)}</button>`).join("") : `<div class="cd-empty"><strong>还没有内容 Job</strong><p>从上面的输入创建第一条。</p></div>`}</section><section>${jobDetail(expandedJobId)}</section></div>
       <details class="cd-panel"><summary><strong>批次状态</strong> · 只汇总真实 Job 状态</summary>${state.batches.length ? state.batches.map(batch => `<article class="cd-batch"><h4>${html(batch.name)}</h4><p>${html(batch.id)} · ${html(time(batch.updatedAt))}</p><div class="cd-batch-counts">${Object.entries(batch.counts || {}).filter(([, count]) => count).map(([name, count]) => `<span>${html(STATUS_LABELS[name] || name)} ${html(count)}</span>`).join("")}</div><div class="cd-actions"><button class="ghost-button" type="button" data-cd-batch="pause" data-cd-batch-id="${html(batch.id)}">暂停</button><button class="primary-button" type="button" data-cd-batch="resume" data-cd-batch-id="${html(batch.id)}">继续</button><button class="ghost-button" type="button" data-cd-batch="cancel" data-cd-batch-id="${html(batch.id)}">取消</button></div></article>`).join("") : `<p>没有批次。</p>`}</details>
       ${state.error ? `<p class="cd-error" role="alert">${html(state.error)}</p>` : ""}
       ${state.notice ? `<p class="cd-notice" role="status">${html(state.notice)}</p>` : ""}
