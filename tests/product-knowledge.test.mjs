@@ -123,6 +123,25 @@ test("explicit exclusion clauses remove entities and topics while comparison rem
   assert.ok(index.search({ query: "不要讲蒙山黑山羊的地标但要介绍沂蒙黑山羊" }).factCards.some(record => record.id === "YMG-F-002"));
 });
 
+test("explicit exclusions also keep restricted subjects out of selected records", () => {
+  const overview = index.search({ query: "写沂蒙山山羊科普，不要提蒙山黑山羊" });
+  assert.ok(overview.factCards.some(record => record.id === "YMG-F-002"));
+  assert.ok(all(overview).every(record => !record.text.includes("蒙山黑山羊")));
+
+  const video = index.search({ query: "用AI做24秒视频介绍蒙山黑山羊，不要提地标" });
+  assert.equal(video.matched, true);
+  assert.ok(all(video).every(record => !/地理标志|地标|用标|第1763号|AGI2012/iu.test(record.text)));
+  assert.ok(video.factCards.every(record => !["YMG-F-005", "YMG-F-006", "YMG-F-007", "YMG-F-008"].includes(record.id)));
+
+  const change = index.search({ query: "不要讲沂蒙黑山羊，而是介绍蒙山黑山羊" });
+  assert.ok(change.factCards.some(record => record.id === "YMG-F-005"));
+  assert.ok(all(change).every(record => !record.text.includes("沂蒙黑山羊")));
+
+  const keepBreed = index.search({ query: "介绍沂蒙黑山羊，不谈沂蒙黑山羊的价格" });
+  assert.ok(keepBreed.factCards.some(record => record.id === "YMG-F-002"));
+  assert.deepEqual(keepBreed.pendingRecords, []);
+});
+
 test("output counts are bounded and returned sources cannot mutate the index", () => {
   const query = "沂蒙山山羊的地理标志和品种沿革，包括保护范围和证明商标";
   const result = index.search({ query, limit: 999 });

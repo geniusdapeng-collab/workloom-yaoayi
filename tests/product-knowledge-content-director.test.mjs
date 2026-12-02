@@ -226,6 +226,15 @@ test("local source availability does not bypass the model requirement or approve
   assert.equal(store.snapshot().contentDirectorSteps.some(step => step.jobId === created.id && step.receipt), false);
 });
 
+test("an article brief can name its product near the end of the accepted input length", async t => {
+  const { director } = await fixture(t, null);
+  const subject = "文章主题：沂蒙黑山羊品种标准。";
+  const intent = "写一篇专栏文章。".padEnd(20_000 - subject.length, "请使用正式公开材料。") + subject;
+  const created = await createArticle(director, intent);
+  const knowledge = (await director.getJobContext(created.id)).productKnowledge;
+  assert.ok(knowledge?.factCards.some(card => card.id === "YMG-F-003"));
+});
+
 test("a natural goat video request keeps its raw native handoff and a separate knowledge reference", async t => {
   const { director } = await fixture(t, null);
   const intent = "用AI做24秒视频介绍蒙山黑山羊";
@@ -282,5 +291,7 @@ test("the knowledge search route requires an administrator and does not create r
   assert.ok(knowledge.factCards.some(card => card.sources.some(source => isOfficialUrl(source.url))));
   const rejected = await request(path, { ...query, productId: "yimeng-goat" }, { Cookie: cookie });
   assert.equal(rejected.status, 400);
+  const oversized = await request(path, { query: query.query.padEnd(2001, "啊") }, { Cookie: cookie });
+  assert.equal(oversized.status, 400);
   assert.deepEqual(store.snapshot(), before);
 });

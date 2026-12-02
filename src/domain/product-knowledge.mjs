@@ -6,7 +6,8 @@ const PRODUCT_ID = "yimeng-goat";
 const INDEX_VERSION = "yaoayi-product-knowledge/v1";
 const DEFAULT_LIMIT = 6;
 const MAX_LIMIT = 8;
-const MAX_QUERY_CHARS = 2_000;
+// Content Director jobs supply the full brief. The standalone HTTP search has its own shorter limit.
+const MAX_QUERY_CHARS = 20_000;
 const MAX_DATA_BYTES = 1_000_000;
 const MAX_RECORDS = 500;
 const MAX_RETURNED_SOURCES = 5;
@@ -51,7 +52,7 @@ const TOPICS = [
   { queries: /食品直播|广告|导购|带货|生成合成|人工智能|合成内容|ai视频|ai制作/u, terms: ["直播", "广告", "标识", "生成内容", "生成合成"] },
 ];
 
-const OVERVIEW_WORDS = /但(?:只|请|要|需|还|重点)|(?:转而|改为|而)(?:要|需|请)?|用ai生成|用ai|ai生成|ai|(?:[0-9]{1,3}|[一二两三四五六七八九十百零]{1,4})(?:秒钟?|分钟)|抖音|小红书|公众号|微信视频号|视频号|短视频|视频|真人口播稿|真人口播|口播稿|口播|长图文|专题|简介|介绍|科普|了解|说说|讲讲|看一下|查一查|概况|背后|背景|是什么|是啥|有哪些|情况|选题|资料库|知识库|资料|帮我|给我|关于|相关|基本|入门|详细|简单|具体|一篇|一份|一条|一个|写|做|拍|制作|文章|图文|的|请/u;
+const OVERVIEW_WORDS = /但(?:只|请|要|需|还|重点)|而是|(?:转而|改为|而)(?:要|需|请)?|用ai生成|用ai|ai生成|ai|(?:[0-9]{1,3}|[一二两三四五六七八九十百零]{1,4})(?:秒钟?|分钟)|抖音|小红书|公众号|微信视频号|视频号|短视频|视频|真人口播稿|真人口播|口播稿|口播|长图文|专题|简介|介绍|科普|了解|说说|讲讲|看一下|查一查|概况|背后|背景|是什么|是啥|有哪些|情况|选题|资料库|知识库|资料|帮我|给我|关于|相关|基本|入门|详细|简单|具体|一篇|一份|一条|一个|写|做|拍|制作|文章|图文|的|请/u;
 const PRODUCTION_WORDS = /请|帮我|给我|姚阿姨|文章|小红书|抖音|公众号|视频号|短视频|口播稿|写一篇|做一条|图文|知识库|资料库|介绍一下|多介绍|详细说明|想知道|是什么|怎么样|怎么|有哪些|的|了|呢|是|吗/u;
 const CARD_STATUSES = new Set(["official_fact", "conditional_rule", "official_description", "pending_record"]);
 const FACT_STATUSES = new Set(["official_fact", "conditional_rule"]);
@@ -62,7 +63,11 @@ const USE_MARK = /用标|证明商标|谁能用|谁可用|商标|当前授权|�
 const OFFER = /在售|售价|卖多少钱|多少钱|货价|价格|库存|供货|现货|售后|今天能卖吗|这批货.*(?:规格|哪里来|来源|产地|检验)/u;
 const KNOWN_OTHER_PRODUCTS = /蒙阴蜜桃|八宝豆豉|沂蒙煎饼|孙祖小米|蒙山板栗|会泽黑山羊|莱芜黑山羊|大别山黑山羊|贵州黑山羊/u;
 const EXCLUSION_START = /不要|别再?(?:把|提|讲|谈|写|说|用|涉及|介绍)|不(?:提及?|介绍|讨论|谈|写|讲|说|涉及|包含|纳入|引用)|(?:不用|不必|无需|无须|不需要)(?:再)?(?:提|讲|谈|写|说|用|涉及|介绍|引用)|避免(?:提|介绍|涉及|讨论|谈|讲|写|使用|引用)/u;
-const CLAUSE_BOUNDARY = /[,，。！？!?；;()（）\n]+|(?=但(?:只|请|要|需|还|重点)|(?:转而|改为|而)(?:要|需|请|写|介绍|讲))/u;
+const CLAUSE_BOUNDARY = /[,，。！？!?；;()（）\n]+|(?=但(?:只|请|要|需|还|重点)|而是|(?:转而|改为|而)(?:要|需|请|写|介绍|讲))/u;
+const EXCLUDED_TOPICS = [
+  { query: /地标|地理标志/u, entry: /地理标志|地标|用标|第1763号|agi2012/u },
+  { query: /价格|售价|报价/u, entry: /价格|售价|报价|货价|多少钱/u },
+];
 const BASIS = "requires_batch_evidence_and_review";
 const CREDENTIAL_WORD = /(?:^|[?&#])(?:[a-z0-9_-]*)(?:token|password|api[_-]?key|session|credential|authorization|auth|signature|secret)=/iu;
 
@@ -245,19 +250,25 @@ function prepareQuery(input) {
   const normalized = normalize(clauses.active);
   if (!normalized) return null;
   const { aliases, entities } = requestedEntities(normalized);
-  const excludedProduct = requestedEntities(normalize(clauses.excluded)).entities.size > 0;
-  if (entities.size === 0 && (excludedProduct || productId !== PRODUCT_ID || KNOWN_OTHER_PRODUCTS.test(normalized))) return null;
+  const excluded = normalize(clauses.excluded);
+  const negativeEntities = requestedEntities(excluded).entities;
+  if (entities.size === 0 && (negativeEntities.size > 0 || productId !== PRODUCT_ID || KNOWN_OTHER_PRODUCTS.test(normalized))) return null;
+  const excludedEntities = [...negativeEntities].filter(entity => !entities.has(entity));
+  const excludedTopics = EXCLUDED_TOPICS.filter(topic => topic.query.test(excluded));
   const rest = normalized.replace(ALIAS_RE, "");
   const maximum = Number.isInteger(limit) ? Math.min(MAX_LIMIT, Math.max(0, limit)) : DEFAULT_LIMIT;
   const overview = aliases.length > 0 && (rest.length === 0 || rest.split(OVERVIEW_WORDS).join("").length === 0);
   const compare = entities.size > 1 && /区别|一样|同一|就是|等同|不是|不同|分别|各自|对照|区分/u.test(rest);
   const exactBreedStandard = /4943-2025/u.test(rest) || (entities.has("breed") && /(?:品种|行业)标准/u.test(rest));
   const { terms, topical } = termIndex(overview ? "" : compare ? rest + " 品种 地理标志" : rest);
-  return { entities, overview, terms, topical, maximum, rest, compare, exactBreedStandard };
+  return { entities, overview, terms, topical, maximum, rest, compare, exactBreedStandard, excludedEntities, excludedTopics };
 }
 
 function scoreRow(entry, query) {
   const { row, headings, body } = entry;
+  if (query.excludedEntities.some(entity => entry.entities.has(entity))) return 0;
+  // Earlier headings can cover a whole chapter spanning unrelated subjects.
+  if (query.excludedTopics.some(topic => topic.entry.test(body) || topic.entry.test(normalize(row.topic_path.at(-1))))) return 0;
   if (row.id === "YMG-F-009" && !USE_MARK.test(query.rest)) return 0;
   if (row.id === "YMG-F-020" && !OFFER.test(query.rest)) return 0;
   if (row.id === "YMG-F-006" && /商标|注册人/u.test(query.rest) && !/历史|2012|1763/u.test(query.rest)) return 0;
